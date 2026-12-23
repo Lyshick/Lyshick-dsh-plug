@@ -27,8 +27,18 @@ const zh = {
   presetArk: '火山方舟 Ark',
   presetQwen: '千问 Token Plan',
   presetCustom: '自定义（OpenAI 兼容）',
-  apiKeyEnv: '凭证名',
-  apiKeyEnvHint: '在 ~/.dsh/.credentials.yaml 或启动环境里定义的变量名',
+  apiKeyEnv: '凭证引用名',
+  apiKeyEnvHint: '从本机已有凭证中选择，也可直接手动填写名称或逗号分隔的候选链；这里填的是凭证引用名（如 QWEN_PUBLIC_API_KEY），不是模型供应商 ID（如 qwen-public）。留空使用当前后端默认候选',
+  chooseCredential: '选择本机已有凭证',
+  credentialPrivacy: '仅列出凭证名称与来源，不向界面返回或显示密钥内容',
+  noCredentials: '未在本机凭证文件或环境变量中发现可用凭证，可直接手动填写',
+  noMatchingCredentials: '没有匹配的本机凭证，可直接手动填写当前名称',
+  credentialsLoadFail: '读取本机凭证列表失败，仍可手动填写：{message}',
+  credentialStored: '凭证文件',
+  credentialEnv: '启动环境',
+  credentialProjectEnv: '项目 .env',
+  credentialUserEnv: '用户 .env',
+  credentialOtherSource: '凭证服务',
   apiKey: '直接密钥（覆盖凭证名）',
   apiKeyHint: '留空则使用上面的凭证名',
   baseURL: '接口地址',
@@ -84,8 +94,18 @@ const en = {
   presetArk: 'Volcengine Ark',
   presetQwen: 'Qwen Token Plan',
   presetCustom: 'Custom (OpenAI-compatible)',
-  apiKeyEnv: 'Credential name',
-  apiKeyEnvHint: 'A variable name defined in ~/.dsh/.credentials.yaml or the launching environment',
+  apiKeyEnv: 'Credential reference',
+  apiKeyEnvHint: 'Pick an existing local credential; you can also type a name or a comma-separated chain manually. This is a credential reference (e.g. QWEN_PUBLIC_API_KEY), not a model-provider id (e.g. qwen-public). Leave empty for the backend defaults',
+  chooseCredential: 'Choose an existing local credential',
+  credentialPrivacy: 'Names and sources only — secret values are never sent to this list or shown',
+  noCredentials: 'No usable credential was found in the local credential file or environment; you can still type a name',
+  noMatchingCredentials: 'No local credential matches; you can still use the name you typed',
+  credentialsLoadFail: 'Could not read the local credential list; manual entry still works: {message}',
+  credentialStored: 'Credential file',
+  credentialEnv: 'Launch environment',
+  credentialProjectEnv: 'Project .env',
+  credentialUserEnv: 'User .env',
+  credentialOtherSource: 'Credentials service',
   apiKey: 'Literal key (overrides the credential)',
   apiKeyHint: 'Leave empty to use the credential name above',
   baseURL: 'Base URL',
@@ -175,6 +195,221 @@ function Field({ label, hint, children }) {
     children,
     hint
       ? h('span', { key: 'h', style: { color: 'var(--dsw-alias-label-caption)', fontSize: 12, lineHeight: '18px' } }, hint)
+      : null,
+  ])
+}
+
+const CREDENTIAL_SOURCE_LABELS = {
+  file: 'credentialStored',
+  env: 'credentialEnv',
+  'project-env': 'credentialProjectEnv',
+  'user-env': 'credentialUserEnv',
+}
+
+function credentialSourceLabel(t, source) {
+  return t(CREDENTIAL_SOURCE_LABELS[String(source ?? '')] ?? 'credentialOtherSource')
+}
+
+/**
+ * Editable credential-reference combobox: pick a discovered local ref or type
+ * any ref (including a comma-separated chain) manually. The menu is rendered
+ * inline so no browser-native datalist behaviour or styling is assumed.
+ */
+function CredentialRefPicker({ t, value, options = [], loading, error, onReload, onChange }) {
+  const [open, setOpen] = useState(false)
+  const [typing, setTyping] = useState(false)
+  const [filter, setFilter] = useState('')
+  const needle = typing && !filter.includes(',') ? filter.trim().toLowerCase() : ''
+  const visible = needle ? options.filter((item) => item.ref.toLowerCase().includes(needle)) : options
+
+  const close = () => {
+    setOpen(false)
+    setTyping(false)
+    setFilter('')
+  }
+  const choose = (ref) => {
+    onChange(ref)
+    close()
+  }
+  const toggle = () => {
+    if (open) {
+      close()
+      return
+    }
+    setTyping(false)
+    setFilter('')
+    setOpen(true)
+    if (onReload) void Promise.resolve(onReload()).catch(() => {})
+  }
+  const onBlur = (event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) close()
+  }
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      close()
+      return
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setTyping(false)
+      setFilter('')
+      setOpen(true)
+      return
+    }
+    if (event.key === 'Enter' && open && typing && visible.length === 1) {
+      event.preventDefault()
+      choose(visible[0].ref)
+    }
+  }
+
+  const items = []
+  if (error) {
+    items.push(h('div', {
+      key: 'error',
+      role: 'status',
+      style: { padding: '8px 10px', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-error-primary)' },
+    }, format(t('credentialsLoadFail'), { message: error })))
+  } else if (visible.length === 0) {
+    items.push(h('div', {
+      key: 'empty',
+      role: 'status',
+      style: { padding: '8px 10px', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-caption)' },
+    }, options.length === 0 ? t('noCredentials') : t('noMatchingCredentials')))
+  } else {
+    visible.forEach((item) => {
+      const selected = String(value ?? '').trim() === item.ref
+      items.push(h('button', {
+        key: item.ref,
+        type: 'button',
+        role: 'option',
+        'aria-selected': selected,
+        title: item.ref + ' · ' + credentialSourceLabel(t, item.source),
+        onMouseDown: (event) => event.preventDefault(),
+        onClick: () => choose(item.ref),
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          width: '100%',
+          minHeight: 32,
+          padding: '6px 8px',
+          border: 0,
+          borderRadius: 6,
+          background: selected ? 'var(--dsw-alias-bg-hover, transparent)' : 'transparent',
+          color: 'var(--dsw-alias-label-primary)',
+          font: 'inherit',
+          fontSize: 13,
+          fontWeight: selected ? 600 : 400,
+          lineHeight: '18px',
+          textAlign: 'left',
+          cursor: 'pointer',
+        },
+      }, [
+        h('span', {
+          key: 'ref',
+          style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+        }, item.ref),
+        h('span', {
+          key: 'source',
+          style: { flex: 'none', fontSize: 11, fontWeight: 400, color: 'var(--dsw-alias-label-caption)' },
+        }, credentialSourceLabel(t, item.source)),
+      ]))
+    })
+  }
+  if (!error) {
+    items.push(h('div', {
+      key: 'privacy',
+      style: {
+        marginTop: 4,
+        padding: '6px 8px 2px',
+        borderTop: '1px solid var(--dsw-alias-border-l2)',
+        fontSize: 11,
+        lineHeight: '16px',
+        color: 'var(--dsw-alias-label-caption)',
+      },
+    }, t('credentialPrivacy')))
+  }
+
+  return h('div', { style: { position: 'relative', display: 'flex', flexDirection: 'column' }, onBlur }, [
+    h('div', { key: 'input-wrap', style: { position: 'relative' } }, [
+      h('input', {
+        key: 'input',
+        style: { ...inputStyle, paddingRight: 42 },
+        value,
+        disabled: loading,
+        spellCheck: false,
+        autoComplete: 'off',
+        role: 'combobox',
+        'aria-label': t('apiKeyEnv'),
+        'aria-expanded': open && !loading,
+        'aria-controls': 'ark-search-credential-options',
+        placeholder: 'QWEN_PUBLIC_API_KEY',
+        onFocus: () => {
+          setTyping(false)
+          setFilter('')
+          setOpen(true)
+        },
+        onClick: () => setOpen(true),
+        onChange: (event) => {
+          const next = event.target.value
+          onChange(next)
+          setFilter(next)
+          setTyping(true)
+          setOpen(true)
+        },
+        onKeyDown,
+      }),
+      h('button', {
+        key: 'toggle',
+        type: 'button',
+        disabled: loading,
+        'aria-label': t('chooseCredential'),
+        'aria-expanded': open && !loading,
+        'aria-controls': 'ark-search-credential-options',
+        title: t('chooseCredential'),
+        onMouseDown: (event) => event.preventDefault(),
+        onClick: toggle,
+        style: {
+          position: 'absolute',
+          top: 4,
+          right: 4,
+          width: 30,
+          height: 28,
+          padding: 0,
+          border: 0,
+          borderRadius: 6,
+          background: 'transparent',
+          color: 'var(--dsw-alias-label-secondary)',
+          font: 'inherit',
+          fontSize: 14,
+          lineHeight: '28px',
+          cursor: loading ? 'default' : 'pointer',
+          opacity: loading ? 0.5 : 1,
+        },
+      }, '▾'),
+    ]),
+    open && !loading
+      ? h('div', {
+          key: 'menu',
+          id: 'ark-search-credential-options',
+          role: 'listbox',
+          'aria-label': t('chooseCredential'),
+          style: {
+            position: 'absolute',
+            top: 42,
+            left: 0,
+            right: 0,
+            zIndex: 30,
+            maxHeight: 236,
+            overflowY: 'auto',
+            padding: 4,
+            border: '1px solid var(--dsw-alias-border-l2)',
+            borderRadius: 8,
+            background: 'var(--dsw-alias-bg-base)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+          },
+        }, items)
       : null,
   ])
 }
@@ -328,7 +563,7 @@ function ActivatePanel({ t, status }) {
 function draftOf(config) {
   return {
     preset: config?.preset ?? 'ark',
-    apiKeyEnv: config?.apiKeyEnv ?? '',
+    apiKeyEnv: config?.apiKeyEnv ?? (Array.isArray(config?.apiKeyEnvs) ? config.apiKeyEnvs.join(', ') : ''),
     apiKey: '',
     baseURL: config?.baseURL ?? '',
     model: config?.model ?? '',
@@ -347,11 +582,26 @@ function ArkSearchForm({ t, view }) {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
   const [note, setNote] = useState(null)
+  const [credentialOptions, setCredentialOptions] = useState([])
+  const [credentialsError, setCredentialsError] = useState('')
+
+  const reloadCredentials = useCallback(async () => {
+    try {
+      const value = await call('/credentials')
+      const candidates = Array.isArray(value?.candidates)
+        ? value.candidates.filter((item) => item && typeof item.ref === 'string' && item.ref.length > 0)
+        : []
+      setCredentialOptions(candidates)
+      setCredentialsError('')
+    } catch (error) {
+      setCredentialsError(String(error?.message ?? error))
+    }
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [value, statusValue] = await Promise.all([call('/settings'), call('/status')])
+      const [value, statusValue] = await Promise.all([call('/settings'), call('/status'), reloadCredentials()])
       setDraft(draftOf(value.config))
       setFile(value.file ?? {})
       setPath(value.path ?? '')
@@ -362,7 +612,7 @@ function ArkSearchForm({ t, view }) {
     } finally {
       setLoading(false)
     }
-  }, [t])
+  }, [t, reloadCredentials])
 
   useEffect(() => {
     if (view === 'summary') return undefined
@@ -392,6 +642,11 @@ function ArkSearchForm({ t, view }) {
         presets.some((entry) => entry.id !== id && entry[key] && entry[key] === previous[key])
       if (isDefaultish('baseURL')) next.baseURL = target.baseURL ?? ''
       if (isDefaultish('model')) next.model = target.model ?? ''
+      // Credential candidates are backend-specific; unlike baseURL/model a
+      // hand-typed ref is not carried over when switching to another backend.
+      if (Array.isArray(target.apiKeyEnvs) && target.apiKeyEnvs.length > 0) {
+        next.apiKeyEnv = target.apiKeyEnvs.join(', ')
+      }
       return next
     })
   }
@@ -470,12 +725,14 @@ function ArkSearchForm({ t, view }) {
         ? presets.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label))
         : [h('option', { key: 'ark', value: 'ark' }, t('presetArk'))])),
     h(Field, { key: 'f1', label: t('apiKeyEnv'), hint: t('apiKeyEnvHint') },
-      h('input', {
-        style: inputStyle,
+      h(CredentialRefPicker, {
+        t,
         value: draft.apiKeyEnv,
-        disabled: loading,
-        spellCheck: false,
-        onChange: (event) => patch('apiKeyEnv', event.target.value),
+        options: credentialOptions,
+        loading,
+        error: credentialsError,
+        onReload: reloadCredentials,
+        onChange: (value) => patch('apiKeyEnv', value),
       })),
     h(Field, { key: 'f2', label: t('apiKey'), hint: t('apiKeyHint') },
       h('input', {

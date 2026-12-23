@@ -6,7 +6,7 @@
 
 | 插件 | 版本 | 功能 |
 |---|---|---|
-| [dsh-web-search-ark](plugins/dsh-web-search-ark/) | 1.1.0 | 将 DSH 内置的 `web_search` 能力通过火山方舟（Volcengine Ark）Responses API 的联网内容插件执行，并在侧边栏插件页提供配置卡片 |
+| [dsh-web-search-ark](plugins/dsh-web-search-ark/) | 1.5.0 | 将 DSH 内置的 `web_search` 能力路由到火山方舟（Volcengine Ark）、千问 Token Plan 或自定义 Responses API；侧边栏配置卡片支持从本机已有凭证中选择引用名 |
 | [dsh-think-chinese](plugins/dsh-think-chinese/) | 0.1.0 | 让模型始终用中文进行内部推理与思考（think in Chinese） |
 | [dsh-quota-board](plugins/dsh-quota-board/) | 0.1.0 | 模型供应商额度看板：展示各供应商的余额、套餐窗口与本地 token 用量 |
 | [dsh-chat-manage](plugins/dsh-chat-manage/) | 0.1.2 | 会话管理：从侧边栏菜单删除会话，浏览、恢复或删除已归档的会话 |

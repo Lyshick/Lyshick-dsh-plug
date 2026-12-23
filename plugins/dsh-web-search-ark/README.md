@@ -56,6 +56,19 @@
 
 存好其中之一即可，**无需重启**（provider 每次搜索重读配置）。也可直接填「直接密钥」。
 
+> **凭证引用名不是供应商 ID。** `apiKeyEnv` 填的是 `.credentials.yaml` 的 `refs:` 下的名称，或启动环境变量名。
+> 例如 `llm-pi-ai` 下名为 `qwen-public` 的供应商，它的 `apiKeyEnv: QWEN_PUBLIC_API_KEY` 才是本插件要填的值。
+> 直接填 `qwen-public` 会去查同名凭证并被报为未找到。卡片里的凭证引用名可随时修改；清空并保存会恢复当前预设的默认候选链。
+
+#### 从本机已有凭证中选择（v1.5.0）
+
+卡片里的「凭证引用名」现在是**可手动输入的下拉框**：
+
+- 聚焦输入框或点右侧 `▾`，会列出本机当前可用的凭证名，并标明来源（凭证文件 / 启动环境 / `.env`）。
+- 选择一项会直接填入该名称；继续打字只筛选候选，不限制手动填写，仍可输入逗号分隔的回退链。
+- 候选来自 `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）的 `refs:` 键，以及启动环境中非空、名称像凭证的变量（如 `*_API_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`）。再用 `ctx.credentials.describe()` 确认其可用性。
+- 列表只包含名称与来源，**不返回任何密钥值**。有自定义凭证存储路径或未被筛选命中的环境变量时，直接手动填写引用名即可。
+
 ## 更换后端
 
 从火山方舟切到千问（或反向），只需要在卡片里改预设并保存——**不用改 profile、不用重启**：
@@ -92,7 +105,7 @@
 |---|---|---|
 | `preset` | `ark` | `ark` / `qwen` / `custom`，决定其余默认值与请求参数形态 |
 | `apiKey` | — | 字面密钥，优先于 `apiKeyEnv`；不推荐 |
-| `apiKeyEnv` | 见上表 | 凭证候选链（逗号分隔，按序回退） |
+| `apiKeyEnv` | 见上表 | 凭证**引用名**候选链（逗号分隔，按序回退；不是模型供应商 ID） |
 | `baseURL` | 按 preset | 自动拼 `/responses` |
 | `model` | 按 preset | 执行搜索的模型，必须支持 `web_search` |
 | `maxKeyword` | `5` | 单轮关键词上限（仅 Ark/custom 生效） |
@@ -175,6 +188,7 @@ seam selection 的探测是**鸭子式**读取 `ctx.web` 实例的公开字段�
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | GET | `/ark-search/status` | 启用状态快照：`selected`、`preset`、`presets`、`configuredSearchProvider`、`available`、profile 补丁文件候选、`keyResolved` 凭证预检 |
+| GET | `/ark-search/credentials` | 本机可用的凭证**引用名**与来源（`{ ref, source }[]`），供配置卡片下拉选择；绝不返回值 |
 | GET | `/ark-search/settings` | 当前生效配置、文件层内容、文件路径 |
 | POST | `/ark-search/settings` | 写入 `{ config: {...} }` 到文件层 |
 | POST | `/ark-search/test` | 用当前配置跑一次真实搜索，返回来源数与耗时 |
@@ -183,7 +197,7 @@ seam selection 的探测是**鸭子式**读取 `ctx.web` 实例的公开字段�
 
 ```bash
 set ELECTRON_RUN_AS_NODE=1
-"D:\DSH\DeepSeek Harness.exe" _selftest.mjs   # 离线：映射/去重/错误码/凭证回退/失败审计/preset/设置归一化（42 项断言）
+"D:\DSH\DeepSeek Harness.exe" _selftest.mjs   # 离线：映射/去重/错误码/凭证回退/失败审计/preset/设置归一化/凭证发现（53 项断言）
 "D:\DSH\DeepSeek Harness.exe" _parsetest.mjs  # 用真实响应样本验证映射
 ```
 

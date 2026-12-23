@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -64,6 +64,7 @@ try {
   const miss = await keyOf(baseCfg, ctxEmpty)
   check('missing code', miss?.code === 'WEB_PROVIDER_CREDENTIAL_MISSING', String(miss?.code ?? miss))
   check('missing message lists default chain', typeof miss?.message === 'string' && miss.message.includes('ARK_API_KEY') && miss.message.includes('HUOSHAN_API_KEY') && miss.message.includes('ATEST_API_KEY'), miss?.message)
+  check('missing message explains ref vs provider id', typeof miss?.message === 'string' && miss.message.includes('not a model-provider id'), miss?.message)
 
   // Case 3: custom comma-separated chain.
   const ctxCustom = { get: () => ({ resolve: async (ref) => (ref === 'MY_KEY' ? { value: 'k-my' } : undefined) }) }
@@ -172,6 +173,7 @@ try {
 
   // ---- settings normalization: booleans must not stringify (v1.4.0) --------
   const routes = await import('./lib/routes.js')
+  const credentialRoutes = await import('./lib/credentials.js')
   const pickedTrue = routes.pickSettings({ enrichTitles: true, enrichTitleLimit: 7 })
   check('pickSettings keeps boolean true', pickedTrue.enrichTitles === true, pickedTrue)
   check('pickSettings keeps limit numeric', pickedTrue.enrichTitleLimit === 7, pickedTrue.enrichTitleLimit)
@@ -182,6 +184,120 @@ try {
   const pickedJunk = routes.pickSettings({ enrichTitles: 'maybe', enrichTitleLimit: 0 })
   check('pickSettings drops junk', pickedJunk.enrichTitles === undefined && pickedJunk.enrichTitleLimit === undefined, pickedJunk)
   check('EDITABLE_FIELDS covers enrich', routes.EDITABLE_FIELDS.includes('enrichTitles') && routes.EDITABLE_FIELDS.includes('enrichTitleLimit'))
+
+  // ---- credential-ref round trip: display an override, change it, clear it (v1.4.1) ----
+  // Keep the test hermetic: settingsFile() resolves ~/.dsh from USERPROFILE.
+  const previousProfile = process.env.USERPROFILE
+  const testHome = join(process.env.TEMP, `ark_selftest_home_${process.pid}`)
+  try {
+    rmSync(testHome, { recursive: true, force: true })
+    mkdirSync(join(testHome, '.dsh'), { recursive: true })
+    process.env.USERPROFILE = testHome
+    routes.writeFileConfig({ preset: 'qwen', apiKeyEnv: 'qwen-public' })
+    check('settings file keeps explicit ref', routes.readFileConfig().apiKeyEnv === 'qwen-public', routes.readFileConfig())
+    const shown = mod.normalizeOptions(routes.effectiveSettings({}))
+    check('card receives explicit apiKeyEnv', shown.apiKeyEnv === 'qwen-public', shown.apiKeyEnv)
+    routes.writeFileConfig({ apiKeyEnv: 'QWEN_PUBLIC_API_KEY' })
+    check('card can replace explicit ref', routes.readFileConfig().apiKeyEnv === 'QWEN_PUBLIC_API_KEY', routes.readFileConfig())
+    routes.writeFileConfig({ apiKeyEnv: '' })
+    check('clearing ref removes the file override', !Object.prototype.hasOwnProperty.call(routes.readFileConfig(), 'apiKeyEnv'), routes.readFileConfig())
+    const fallback = mod.normalizeOptions(routes.effectiveSettings({ preset: 'qwen' }))
+    check('cleared ref uses qwen default chain', fallback.apiKeyEnv === 'QIANWEN_AI_API_KEY, DASHSCOPE_API_KEY' && fallback.apiKeyEnvs.length === 2, fallback)
+  } finally {
+    if (previousProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = previousProfile
+    rmSync(testHome, { recursive: true, force: true })
+  }
+
+  // ---- local credential discovery: names only, never values (v1.5.0) ------
+  const credentialSample = [
+    '\uFEFFversion: 1',
+    '',
+    'refs:',
+    '  DEEPSEEK_API_KEY: sk-test-not-a-real-key',
+    '  QWEN_PUBLIC_API_KEY: |',
+    '    multiline fake value',
+    '    NESTED_KEY: this is scalar content, not a ref',
+    '  THIRD_KEY: "abc:def"',
+    '',
+    'records:',
+    '  llm-pi-ai/qwen-public:',
+    '    kind: api-key',
+    '    payload:',
+    '      RECORD_KEY: not a reference either',
+  ].join('\r\n')
+  const parsedRefs = credentialRoutes.parseCredentialRefNames(credentialSample)
+  check(
+    'refs parser returns only refs mapping keys',
+    JSON.stringify(parsedRefs) === JSON.stringify(['DEEPSEEK_API_KEY', 'QWEN_PUBLIC_API_KEY', 'THIRD_KEY']),
+    parsedRefs,
+  )
+  check(
+    'refs parser never returns secret values',
+    !JSON.stringify(parsedRefs).includes('sk-test') && parsedRefs.every((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)),
+    parsedRefs,
+  )
+  check(
+    'env candidate filter accepts credential names',
+    credentialRoutes.isCredentialEnvName('QWEN_PUBLIC_API_KEY') &&
+      credentialRoutes.isCredentialEnvName('GITHUB_TOKEN') &&
+      credentialRoutes.isCredentialEnvName('AWS_SECRET_ACCESS_KEY'),
+  )
+  check(
+    'env candidate filter rejects unrelated names',
+    !credentialRoutes.isCredentialEnvName('PATH') &&
+      !credentialRoutes.isCredentialEnvName('SSH_AUTH_SOCK') &&
+      !credentialRoutes.isCredentialEnvName('qwen-public'),
+  )
+  const credentialHome = join(process.env.TEMP, `ark_selftest_creds_${process.pid}`)
+  try {
+    rmSync(credentialHome, { recursive: true, force: true })
+    mkdirSync(join(credentialHome, '.dsh'), { recursive: true })
+    const credentialFile = join(credentialHome, '.dsh', '.credentials.yaml')
+    writeFileSync(credentialFile, credentialSample, 'utf8')
+    check(
+      'credential store respects DSH_HOME',
+      credentialRoutes.credentialStoreFile({ DSH_HOME: join(credentialHome, '.dsh') }, credentialHome) === credentialFile,
+      credentialRoutes.credentialStoreFile({ DSH_HOME: join(credentialHome, '.dsh') }, credentialHome),
+    )
+    const configured = new Set(['DEEPSEEK_API_KEY', 'QWEN_PUBLIC_API_KEY'])
+    const discoveryCtx = {
+      get(name) {
+        if (name !== 'credentials') return undefined
+        return {
+          describe: async (ref) => configured.has(ref)
+            ? { configured: true, source: 'file', writable: true }
+            : { configured: false, writable: true },
+        }
+      },
+    }
+    const discoveryEnv = {
+      DSH_HOME: join(credentialHome, '.dsh'),
+      QWEN_PUBLIC_API_KEY: 'fake-env-value-do-not-emit',
+      GITHUB_TOKEN: 'fake-env-token-do-not-emit',
+      EMPTY_API_KEY: '',
+      PATH: '/usr/bin',
+      SSH_AUTH_SOCK: '/tmp/not-a-key',
+    }
+    const discovered = await credentialRoutes.discoverCredentialRefs(discoveryCtx, discoveryEnv, credentialHome)
+    check(
+      'discovery merges stored refs and env candidates without duplicates',
+      JSON.stringify(discovered) === JSON.stringify([
+        { ref: 'DEEPSEEK_API_KEY', source: 'file' },
+        { ref: 'QWEN_PUBLIC_API_KEY', source: 'file' },
+        { ref: 'GITHUB_TOKEN', source: 'env' },
+      ]),
+      discovered,
+    )
+    check(
+      'discovery result carries names and sources only',
+      discovered.every((item) => Object.keys(item).sort().join(',') === 'ref,source') &&
+        !JSON.stringify(discovered).includes('fake-env') &&
+        !JSON.stringify(discovered).includes('sk-test'),
+    )
+  } finally {
+    rmSync(credentialHome, { recursive: true, force: true })
+  }
 
   // ---- response mapping regression ------------------------------------------
   const payload = {

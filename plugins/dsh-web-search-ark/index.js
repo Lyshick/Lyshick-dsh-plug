@@ -26,6 +26,7 @@ import { appendFileSync, readdirSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { effectiveSettings, registerRoutes } from './lib/routes.js'
+import { discoverCredentialRefs } from './lib/credentials.js'
 
 /** Stable provider id this plugin registers under. */
 export const SEARCH_PROVIDER_ID = 'ark-official'
@@ -114,7 +115,7 @@ const ENRICH_MAX_BYTES = 64 * 1024
 const ENRICH_TIMEOUT_MS = 6_000
 
 /** Attribution header sent on every request. */
-const USER_AGENT = 'dsh-web-search-ark/1.4.0'
+const USER_AGENT = 'dsh-web-search-ark/1.5.0'
 
 /**
  * Error carrying the seam's machine-routable `code`. `@deepseek-ai/dsh-web`'s
@@ -175,19 +176,25 @@ function isKeywordCount(value) {
 }
 
 /** Coerce one config section into fully-defaulted options. */
-function normalizeOptions(config) {
+export function normalizeOptions(config) {
   const presetId = resolvePreset(read(config, 'preset'))
   const preset = PRESETS[presetId]
   const maxKeyword = Number(read(config, 'maxKeyword'))
   const timeoutMs = Number(read(config, 'timeoutMs'))
   const enrichRaw = read(config, 'enrichTitles')
   const enrichLimit = Number(read(config, 'enrichTitleLimit'))
+  const apiKeyEnvs = credentialRefs(read(config, 'apiKeyEnv'), preset.apiKeyEnvs)
   return {
     preset: presetId,
     supportsMaxKeyword: preset.supportsMaxKeyword,
     includeSources: preset.includeSources,
     apiKey: read(config, 'apiKey'),
-    apiKeyEnvs: credentialRefs(read(config, 'apiKeyEnv'), preset.apiKeyEnvs),
+    apiKeyEnvs,
+    // The settings card edits the comma-separated singular form. Keep it in
+    // the normalized snapshot too, otherwise GET /settings hands the card
+    // `apiKeyEnvs` (array) and a configured ref such as QWEN_PUBLIC_API_KEY
+    // appears blank in the UI.
+    apiKeyEnv: apiKeyEnvs.join(', '),
     baseURL: String(read(config, 'baseURL') ?? '').trim() || preset.baseURL,
     model: String(read(config, 'model') ?? '').trim() || preset.model,
     maxKeyword: Number.isInteger(maxKeyword) && maxKeyword >= 1 && maxKeyword <= 50 ? maxKeyword : DEFAULT_MAX_KEYWORD,
@@ -451,6 +458,7 @@ async function resolveApiKey(ctx, options) {
   }
   throw new ArkSearchError(
     `Web search has no API key. Tried credential refs [${refs.join(', ')}] against the credentials service and the launching environment. ` +
+      `Each apiKeyEnv entry must be a credential reference name (for example QWEN_PUBLIC_API_KEY), not a model-provider id (for example qwen-public). ` +
       `Store one in ~/.dsh/.credentials.yaml (under refs:), export it in the launching environment, or set a literal "apiKey" / a comma-separated "apiKeyEnv" in the web-search-ark config.`,
     'WEB_PROVIDER_CREDENTIAL_MISSING',
   )
@@ -732,6 +740,7 @@ export function apply(ctx, config) {
         label: entry.label,
         baseURL: entry.baseURL,
         model: entry.model,
+        apiKeyEnvs: entry.apiKeyEnvs,
         supportsMaxKeyword: entry.supportsMaxKeyword,
       })),
       configuredSearchProvider: selection.configuredId,
@@ -745,6 +754,7 @@ export function apply(ctx, config) {
     getConfig: getOptions,
     checkKey,
     getStatus,
+    listCredentials: () => discoverCredentialRefs(ctx),
     probe: (query) => provider.search({ query, maxResults: 3 }),
   })
 }

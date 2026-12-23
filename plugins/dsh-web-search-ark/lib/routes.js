@@ -73,7 +73,14 @@ export function pickSettings(source) {
 /** Write the JSON layer atomically (temp file + rename). */
 export function writeFileConfig(patch) {
   const target = settingsFile()
-  const next = { ...readFileConfig(), ...pickSettings(patch) }
+  const input = patch !== null && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}
+  const next = { ...readFileConfig(), ...pickSettings(input) }
+  // An empty apiKeyEnv means "use the selected preset's default candidates".
+  // pickSettings drops blank strings, so merge alone would leave the previous
+  // override in place; remove it explicitly when the card clears the field.
+  if (Object.prototype.hasOwnProperty.call(input, 'apiKeyEnv') && String(input.apiKeyEnv ?? '').trim() === '') {
+    delete next.apiKeyEnv
+  }
   mkdirSync(dirname(target), { recursive: true })
   const tmp = `${target}.${process.pid}.tmp`
   writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8')
@@ -111,7 +118,8 @@ async function readJsonBody(req) {
  *
  * @param ctx - plugin context.
  * @param deps - `getConfig` returns the effective options; `probe` runs a live search;
- *   `checkKey` preflights the credential (async); `getStatus` snapshots mount/selection state.
+ *   `checkKey` preflights the credential (async); `getStatus` snapshots mount/selection state;
+ *   `listCredentials` discovers configured reference names (metadata only, never values).
  */
 export function registerRoutes(ctx, deps) {
   ctx.inject(['webServer'], (sctx) => {
@@ -131,6 +139,10 @@ export function registerRoutes(ctx, deps) {
                 const status = deps.getStatus?.() ?? { mounted: true }
                 const keyResolved = deps.checkKey ? await deps.checkKey() : null
                 return json(res, 200, { ok: true, value: { ...status, keyResolved } })
+              }
+              if (pathname === '/ark-search/credentials' && req.method === 'GET') {
+                const candidates = deps.listCredentials ? await deps.listCredentials() : []
+                return json(res, 200, { ok: true, value: { candidates } })
               }
               if (pathname === '/ark-search/client-ready' && req.method === 'POST') {
                 const body = await readJsonBody(req)
